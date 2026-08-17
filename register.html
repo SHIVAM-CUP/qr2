@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Admin - Student Face Registration</title>
+    <script src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
+    <style>
+        body { font-family: Arial, sans-serif; background: #f4f4f4; text-align: center; padding: 20px; }
+        .container { background: white; max-width: 450px; margin: auto; padding: 25px; border-radius: 10px; box-shadow: 0 0 10px rgba(0,0,0,0.2); }
+        input { width: 90%; padding: 10px; margin: 8px 0; border: 1px solid #ccc; border-radius: 5px; box-sizing: border-box; }
+        #video-container { position: relative; width: 100%; max-width: 400px; margin: 15px auto; }
+        video { width: 100%; border-radius: 10px; background: #000; transform: scaleX(-1); }
+        .btn-register { background: #28a745; color: white; border: none; padding: 12px 20px; font-size: 16px; border-radius: 5px; cursor: pointer; width: 90%; font-weight: bold; margin-top: 10px; }
+        .btn-register:disabled { background: #888888; cursor: not-allowed; }
+        .success { color: green; font-weight: bold; margin-top: 15px; }
+        .error { color: red; font-weight: bold; margin-top: 15px; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2>🔒 Admin Face Registration</h2>
+    <p id="status-info" style="color: blue;">AI Models Load Ho Rahe Hain...</p>
+
+    <input type="text" id="studentId" placeholder="Student ID (e.g. ST001)"><br>
+    <input type="text" id="studentName" placeholder="Student Name"><br>
+    <input type="tel" id="parentPhone" placeholder="Parent Mobile Number"><br>
+
+    <div id="video-container">
+        <video id="video" autoplay playsinline muted></video>
+    </div>
+
+    <button id="registerBtn" class="btn-register" onclick="registerStudentFace()" disabled>Capture & Register Face</button>
+    <div id="result-msg"></div>
+
+    <br><br>
+    <a href="index.html" style="text-decoration: none;">
+        <button style="background: #007bff; color: white; border: none; padding: 10px; border-radius: 5px; cursor: pointer; width: 90%;">
+            👉 Attendance Page Par Jayein (index.html)
+        </button>
+    </a>
+</div>
+
+<script>
+    const MODEL_URL = 'https://justadudewhohacks.github.io/face-api.js/models';
+
+    Promise.all([
+        faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
+        faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
+        faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL)
+    ]).then(() => {
+        document.getElementById("status-info").innerText = "Camera Chalu Ho Raha Hai...";
+        startCamera();
+    }).catch(err => {
+        document.getElementById("status-info").innerHTML = "<b class='error'>❌ AI Models Load Nahi Ho Paye!</b>";
+    });
+
+    function startCamera() {
+        navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: false })
+            .then(function (stream) {
+                const video = document.getElementById("video");
+                video.srcObject = stream;
+                video.onloadedmetadata = () => {
+                    video.play();
+                    document.getElementById("status-info").innerText = "💡 Chehra Camera Ke Samne Rakhein Aur Registration Karein.";
+                    document.getElementById("registerBtn").disabled = false;
+                };
+            })
+            .catch(function (err) {
+                document.getElementById("status-info").innerHTML = "<b class='error'>❌ Camera Permission Denied!</b>";
+            });
+    }
+
+    async function registerStudentFace() {
+        let id = document.getElementById("studentId").value.trim();
+        let name = document.getElementById("studentName").value.trim();
+        let phone = document.getElementById("parentPhone").value.trim();
+        const msgElem = document.getElementById("result-msg");
+
+        if (!id || !name || !phone) {
+            alert("Kripya Sabhi Details (ID, Name, Mobile) Bharein!");
+            return;
+        }
+
+        document.getElementById("registerBtn").disabled = true;
+        msgElem.className = "success";
+        msgElem.innerText = "⏳ Chehra Scan Aur Save Ho Raha Hai...";
+
+        try {
+            const video = document.getElementById("video");
+            const options = new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.4 });
+            const detection = await faceapi.detectSingleFace(video, options).withFaceLandmarks().withFaceDescriptor();
+
+            if (!detection) {
+                msgElem.className = "error";
+                msgElem.innerText = "❌ Chehra Detection Fail! Camera Ke Samne Sahi Se Aayein.";
+                document.getElementById("registerBtn").disabled = false;
+                return;
+            }
+
+            let studentObject = {
+                id: id,
+                name: name,
+                parent: phone,
+                descriptor: Array.from(detection.descriptor)
+            };
+
+            let existingDB = JSON.parse(localStorage.getItem("registered_students_db")) || {};
+            existingDB[id] = studentObject;
+            localStorage.setItem("registered_students_db", JSON.stringify(existingDB));
+
+            msgElem.className = "success";
+            msgElem.innerText = `✅ Success! Student (${name}) Ka Face Registered Ho Gaya.`;
+            alert("Registration Complete! Ab Aap Attendance Page Par Jaa Sakte Hain.");
+            document.getElementById("registerBtn").disabled = false;
+
+        } catch (error) {
+            msgElem.className = "error";
+            msgElem.innerText = "❌ Error: " + error.message;
+            document.getElementById("registerBtn").disabled = false;
+        }
+    }
+</script>
+</body>
+</html>

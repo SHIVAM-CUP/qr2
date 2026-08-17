@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Automatic Attendance System</title>
+    <script src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
+    <style>
+        body { font-family: Arial, sans-serif; background: #f4f4f4; text-align: center; padding: 20px; }
+        .container { background: white; max-width: 450px; margin: auto; padding: 25px; border-radius: 10px; box-shadow: 0 0 10px rgba(0,0,0,0.2); }
+        #video-container { position: relative; width: 100%; max-width: 400px; margin: 15px auto; }
+        video { width: 100%; border-radius: 10px; background: #000; transform: scaleX(-1); }
+        .success { color: green; font-weight: bold; margin-top: 15px; }
+        .error { color: red; font-weight: bold; margin-top: 15px; }
+        .preview-img { width: 100%; max-width: 200px; border-radius: 10px; margin-top: 10px; border: 2px solid #28a745; }
+        .btn-sms { background: #007bff; color: white; border: none; padding: 10px 18px; font-size: 15px; border-radius: 5px; cursor: pointer; font-weight: bold; margin-top: 10px; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2>📷 Automatic AI Attendance</h2>
+    <p id="status-info" style="color: blue;">AI Models Load Ho Rahe Hain...</p>
+
+    <div id="video-container">
+        <video id="video" autoplay playsinline muted></video>
+    </div>
+
+    <canvas id="hidden-canvas" width="400" height="300" style="display:none;"></canvas>
+    <div id="result"></div>
+</div>
+
+<script>
+    const allowedLat = 26.944020;
+    const allowedLng = 81.092274;
+    const allowedRadius = 5000;
+
+    let globalStream = null;
+    let activeStudentId = "";
+    let activeStatus = "";
+    let extraMessageInfo = "";
+    let faceDetectionInterval = null;
+    let currentStudentObj = null;
+    let currentPhotoData = "";
+
+    function getRegisteredStudents() {
+        return JSON.parse(localStorage.getItem("registered_students_db")) || {};
+    }
+
+    const MODEL_URL = 'https://justadudewhohacks.github.io/face-api.js/models';
+
+    Promise.all([
+        faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
+        faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
+        faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL)
+    ]).then(() => {
+        startCamera();
+    }).catch(err => {
+        document.getElementById("status-info").innerHTML = "<b class='error'>❌ AI Models Load Fail: " + err.message + "</b>";
+    });
+
+    function startCamera() {
+        navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: false })
+            .then(function (stream) {
+                globalStream = stream;
+                const video = document.getElementById("video");
+                video.srcObject = stream;
+                video.onloadedmetadata = () => {
+                    video.play();
+                    detectAndMatchFaceContinuously();
+                };
+            })
+            .catch(function (err) {
+                document.getElementById("status-info").innerHTML = "<b class='error'>❌ Camera Access Fail!</b>";
+            });
+    }
+
+    async function detectAndMatchFaceContinuously() {
+        const video = document.getElementById("video");
+        const statusInfo = document.getElementById("status-info");
+        const registeredDB = getRegisteredStudents();
+
+        const studentKeys = Object.keys(registeredDB);
+        if (studentKeys.length === 0) {
+            statusInfo.innerHTML = "<b class='error'>❌ Koi Student Register Nahi Hai! Admin Portal Se Register Karein.</b>";
+            return;
+        }
+
+        const labeledDescriptors = studentKeys.map(key => {
+            const student = registeredDB[key];
+            return new faceapi.LabeledFaceDescriptors(student.id, [new Float32Array(student.descriptor)]);
+        });
+
+        const faceMatcher = new faceapi.FaceMatcher(labeledDescriptors, 0.6);
+        statusInfo.innerText = "🔍 Camera Ke Samne Aayein, AI Pehchan Kar Raha Hai...";
+
+        faceDetectionInterval = setInterval(async () => {
+            const options = new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.4 });
+            const detection = await faceapi.detectSingleFace(video, options).withFaceLandmarks().withFaceDescriptor();
+
+            if (detection) {
+                const bestMatch = faceMatcher.findBestMatch(detection.descriptor);
+
+                if (bestMatch.label !== 'unknown') {
+                    clearInterval(faceDetectionInterval);
+                    activeStudentId = bestMatch.label;
+                    statusInfo.innerHTML = `<b style='color:green;'>✅ Chehra Pehchana Gaya: ${registeredDB[activeStudentId].name} (${activeStudentId})</b>`;
+                    verifyLocationAndProcess();
+                } else {
+                    statusInfo.innerHTML = "<b class='error'>❌ Unregistered Chehra! Aapka Data System Me Nahi Hai.</b>";
+                }
+            }
+        }, 1000);
+    }
+
+    function verifyLocationAndProcess() {
+        const result = document.getElementById("result");
+        if (!navigator.geolocation) {
+            processAttendance();
+            return;
+        }
+
+        result.innerHTML = "<p style='color: blue;'>Location check ho rahi hai...</p>";
+
+        let isProcessed = false;
+        const fallbackTimer = setTimeout(() => {
+            if (!isProcessed) {
+                isProcessed = true;
+                processAttendance();
+            }
+        }, 4000);
+
+        navigator.geolocation.getCurrentPosition(
+            function (position) {
+                if (isProcessed) return;
+                clearTimeout(fallbackTimer);
+                isProcessed = true;
+
+                const distance = getDistance(position.coords.latitude, position.coords.longitude, allowedLat, allowedLng);
+                if (distance <= allowedRadius) {
+                    processAttendance();
+                } else {
+                    result.innerHTML = "<p class='error'>❌ Access Denied! Allowed Location Ke Bahar Hain.</p>";
+                }
+            },
+            function (error) {
+                if (isProcessed) return;
+                clearTimeout(fallbackTimer);
+                isProcessed = true;
+                processAttendance();
+            },
+            { enableHighAccuracy: false, timeout: 3500, maximumAge: 60000 }
+        );
+    }
+
+    function processAttendance() {
+        const video = document.getElementById("video");
+        const canvas = document.getElementById("hidden-canvas");
+        const context = canvas.getContext("2d");
+        const result = document.getElementById("result");
+
+        context.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+        if (globalStream) {
+            globalStream.getTracks().forEach(track => track.stop());
+        }
+        document.getElementById("video-container").style.display = "none";
+
+        currentPhotoData = canvas.toDataURL("image/jpeg");
+        const registeredDB = getRegisteredStudents();
+        currentStudentObj = registeredDB[activeStudentId];
+
+        const now = new Date();
+        const lastTypeKey = `last_type_${activeStudentId}`;
+        const lastTimeKey = `last_time_${activeStudentId}`;
+
+        let lastType = localStorage.getItem(lastTypeKey);
+        let lastTime = parseInt(localStorage.getItem(lastTimeKey)) || 0;
+
+        extraMessageInfo = "";
+
+        if (lastType === "ENTRY") {
+            activeStatus = "EXIT";
+            if (lastTime > 0) {
+                extraMessageInfo = ` Total Location Time: ${calculateDuration(now.getTime() - lastTime)}`;
+            }
+            localStorage.setItem(lastTypeKey, "EXIT");
+            localStorage.setItem(lastTimeKey, now.getTime());
+        } else {
+            activeStatus = "ENTRY";
+            if (lastType === "AUTO_EXIT" && lastTime > 0) {
+                extraMessageInfo = ` (Pichle Din Location Avadhi: ${calculateDuration(now.getTime() - lastTime)})`;
+            }
+            localStorage.setItem(lastTypeKey, "ENTRY");
+            localStorage.setItem(lastTimeKey, now.getTime());
+        }
+
+        result.innerHTML = `
+            <p class="success">✅ Attendance Marked (${activeStatus})</p>
+            <img src="${currentPhotoData}" class="preview-img"><br>
+            <p><b>Student:</b> ${currentStudentObj.name} (${activeStudentId})</p>
+            <button id="sendSmsBtn" class="btn-sms" onclick="sendSMSDirect()">📩 Send SMS</button>
+            <p id="upload-status" style="font-size: 14px; margin-top: 10px;"></p>
+        `;
+    }
+
+    function sendSMSDirect() {
+        const statusElem = document.getElementById("upload-status");
+        statusElem.style.color = "blue";
+        statusElem.innerText = "⏳ Photo upload ho rahi hai...";
+
+        const formData = new FormData();
+        formData.append("file", currentPhotoData);
+        formData.append("upload_preset", "176173983799991PRESET_NAME_dzxw4vxpj");
+
+        fetch("https://api.cloudinary.com/v1_1/dzxw4vxpj/image/upload", { method: "POST", body: formData })
+        .then(res => res.json())
+        .then(data => openSmsPortal(data.secure_url || "Link unavailable"))
+        .catch(() => openSmsPortal("Link unavailable"));
+    }
+
+    function openSmsPortal(photoLink) {
+        const today = new Date().toISOString().split('T')[0];
+        const currentTime = new Date().toLocaleTimeString();
+        const uniqueToken = Math.floor(1000 + Math.random() * 9000);
+        const messageText = `Attendance Verified. ID: ${activeStudentId}, Name: ${currentStudentObj.name}, Status: ${activeStatus}${extraMessageInfo}, Time: ${currentTime}, Code: ${uniqueToken}-${today}, Photo: ${photoLink}`;
+
+        // Fast2SMS Portal Link
+        const smsUrl = `https://www.fast2sms.com/dashboard/send-sms?numbers=${currentStudentObj.parent}&message=${encodeURIComponent(messageText)}`;
+
+        window.open(smsUrl, '_blank');
+
+        const statusElem = document.getElementById("upload-status");
+        statusElem.innerHTML = "<span class='success'>✅ SMS Portal Khul Gaya Hai!</span>";
+    }
+
+    function getDistance(lat1, lon1, lat2, lon2) {
+        const R = 6371000;
+        const dLat = (lat2 - lat1) * Math.PI / 180;
+        const dLon = (lon2 - lon1) * Math.PI / 180;
+        const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) + Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+        return R * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+    }
+
+    function calculateDuration(ms) {
+        const totalSec = Math.floor(ms / 1000);
+        const h = Math.floor(totalSec / 3600);
+        const m = Math.floor((totalSec % 3600) / 60);
+        const s = totalSec % 60;
+        return `${h > 0 ? h + 'h ' : ''}${m}m ${s}s`;
+    }
+</script>
+</body>
+</html>
